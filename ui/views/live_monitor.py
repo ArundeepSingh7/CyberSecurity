@@ -1,7 +1,8 @@
-"""Live Monitor view — real-time attack launcher and streaming alert feed."""
+"""Live Monitor view — real-time attack launcher and flicker-free alert feed."""
 import threading
 import time as _time
 from typing import Any
+import pandas as pd
 import streamlit as st
 from ui.api_client import APIClient
 
@@ -13,8 +14,6 @@ _ATTACK_SPECS = [
     ("WebAttack", "Web attack", "Sends SQLi, XSS, and path traversal payloads.", "webattack", 5000, 10),
     ("Bot", "Bot C2 beacon", "Simulates periodic malware beaconing to unusual ports.", "bot", 8080, 10),
 ]
-
-_SEV_COLOR = {"HIGH": "red", "MEDIUM": "orange", "LOW": "green"}
 
 
 def _launch_attack_thread(attack_type: str, duration: int = 6) -> None:
@@ -46,12 +45,16 @@ def _launch_attack_thread(attack_type: str, duration: int = 6) -> None:
 
 
 def _render_alert_feed(client: APIClient, is_running: bool) -> None:
-    """Render live capture KPIs and newest alerts."""
+    """Render live capture KPIs, alert table, and optional trace inspector."""
     status_data, _ = client.live_status()
     if status_data:
         pkts = status_data.get("packets_seen", 0)
         win = status_data.get("window_seconds", 2.0)
-        mode = "Npcap packet capture" if (status_data.get("has_pcap") and status_data.get("capture_mode") == "npcap") else "Application telemetry"
+        mode = (
+            "Npcap packet capture"
+            if (status_data.get("has_pcap") and status_data.get("capture_mode") == "npcap")
+            else "Application telemetry"
+        )
         if is_running:
             st.badge(f"Running — {mode}", icon=":material/sensors:", color="green")
             st.caption(f"Packets observed: **{pkts:,}** | Window: **{win}s**")
@@ -68,6 +71,31 @@ def _render_alert_feed(client: APIClient, is_running: bool) -> None:
         return
 
     sorted_alerts: list[dict[str, Any]] = sorted(alerts_data, key=lambda a: a.get("id", 0), reverse=True)
+
+    # Show toast notifications only for newly arrived alerts
+    max_id = max((a.get("id", 0) for a in sorted_alerts), default=0)
+    if "_last_toast_alert_id" not in st.session_state:
+        st.session_state["_last_toast_alert_id"] = max_id
+    else:
+        last_id = st.session_state["_last_toast_alert_id"]
+        new_alerts = [a for a in sorted_alerts if a.get("id", 0) > last_id]
+        if new_alerts:
+            for a in new_alerts[:3]:
+                sev = a.get("severity", "LOW")
+                atype = a.get("attack_type", "Unknown")
+                score = a.get("final_score", 0.0)
+                src_ip = a.get("source_ip", "127.0.0.1")
+                st.toast(
+                    f"**{sev} alert:** {atype} (score `{score:.2f}`) from `{src_ip}`",
+                    icon=":material/warning:",
+                )
+            if len(new_alerts) > 3:
+                st.toast(
+                    f"+{len(new_alerts) - 3} more new security alerts detected",
+                    icon=":material/notifications_active:",
+                )
+            st.session_state["_last_toast_alert_id"] = max_id
+
     high_count = sum(1 for a in sorted_alerts if a.get("severity") == "HIGH")
     attack_types_seen = sorted({a.get("attack_type", "Unknown") for a in sorted_alerts})
 
@@ -76,55 +104,84 @@ def _render_alert_feed(client: APIClient, is_running: bool) -> None:
         st.metric("High severity", high_count, border=True)
         st.metric("Classes detected", len(attack_types_seen), border=True)
 
-    for alert in sorted_alerts[:20]:
-        sev = alert.get("severity", "LOW")
-        score = alert.get("final_score", 0.0)
-        atype = alert.get("attack_type", "Unknown")
-        mitre = alert.get("mitre_id", "")
-        mitre_name = alert.get("mitre_name", "")
+    rows = []
+    for alert in sorted_alerts[:50]:
+        ts_val = alert.get("timestamp")
         src_ip = alert.get("source_ip", "127.0.0.1")
         src_port = alert.get("source_port")
         dst_port = alert.get("destination_port")
-        ts_val = alert.get("timestamp")
-        ts_str = _time.strftime("%H:%M:%S", _time.localtime(ts_val)) if ts_val else ""
-        endpoint_str = f"{src_ip}:{src_port}" if src_port else src_ip
+        endpoint = f"{src_ip}:{src_port}" if src_port else src_ip
         if dst_port:
-            endpoint_str += f" → :{dst_port}"
+            endpoint += f" → :{dst_port}"
+        fired = [f"{d}: {s:.2f}" for d, s in alert.get("detector_scores", {}).items() if s >= 0.45]
+        rows.append({
+            "ID": alert.get("id", 0),
+            "Time": _time.strftime("%H:%M:%S", _time.localtime(ts_val)) if ts_val else "",
+            "Severity": alert.get("severity", "LOW"),
+            "Attack type": alert.get("attack_type", "Unknown"),
+            "Score": float(alert.get("final_score", 0.0)),
+            "MITRE": alert.get("mitre_id", "") or "-",
+            "Flow": endpoint,
+            "Detectors": ", ".join(fired) if fired else "Ensemble",
+        })
 
-        with st.container(border=True):
-            c1, c2, c3 = st.columns([1.4, 2.2, 2.4])
-            with c1:
-                st.badge(f"#{alert.get('id', '?')} {sev}", color=_SEV_COLOR.get(sev, "gray"))
-                if ts_str:
-                    st.caption(ts_str)
-            with c2:
-                st.markdown(f"**{atype}** — score `{score:.3f}`")
-                if mitre:
-                    st.caption(f"MITRE {mitre}: {mitre_name}")
-            with c3:
-                st.markdown(f"`{endpoint_str}`")
-                fired = [f"{d}: {s:.2f}" for d, s in alert.get("detector_scores", {}).items() if s >= 0.45]
-                if fired:
-                    st.caption(", ".join(fired))
+    st.dataframe(
+        pd.DataFrame(rows),
+        hide_index=True,
+        width="stretch",
+        column_config={
+            "ID": st.column_config.NumberColumn("#", format="%d"),
+            "Score": st.column_config.ProgressColumn("Confidence", min_value=0.0, max_value=1.0, format="%.2f"),
+        },
+        alt="Live security alerts feed",
+    )
 
-            trace = alert.get("trace", [])
-            reasons = alert.get("reasons", [])
-            if trace or reasons:
-                with st.expander("Pipeline trace & explainability"):
-                    if trace:
-                        st.code("\n".join(trace), language="text")
-                    for r in reasons:
-                        st.markdown(f"- `{r}`")
+    options = [
+        f"#{a.get('id', '?')} — {a.get('attack_type', 'Unknown')} ({a.get('severity', 'LOW')}, {a.get('final_score', 0.0):.2f})"
+        for a in sorted_alerts[:25]
+    ]
+    selected = st.selectbox("Inspect alert trace", options, index=0, key="live_trace_select")
+    chosen = sorted_alerts[options.index(selected)]
+
+    with st.expander("Pipeline trace & explainability", expanded=False):
+        trace = chosen.get("trace", [])
+        reasons = chosen.get("reasons", [])
+        if trace:
+            st.code("\n".join(trace), language="text")
+        if reasons:
+            for r in reasons:
+                st.markdown(f"- `{r}`")
+        if not trace and not reasons:
+            st.caption("No trace details recorded for this alert.")
 
 
 @st.fragment(run_every=3)
 def _live_feed_polling(client: APIClient) -> None:
-    """Auto-refreshing live feed fragment (runs every 3s while capture is active)."""
+    """Auto-refreshing live feed fragment (runs every 3s while enabled)."""
     _render_alert_feed(client, is_running=True)
 
 
 def render(client: APIClient) -> None:
     """Render live traffic controls, attack launcher, and streaming feed."""
+    # Suppress Streamlit's stale-element fade/dimming and status spinner flash during live polls
+    st.html(
+        """
+        <style>
+        [data-stale="true"],
+        [data-testid="stAppViewContainer"],
+        [data-testid="stAppViewBlockContainer"],
+        .stElementContainer {
+            opacity: 1 !important;
+            filter: none !important;
+            transition: none !important;
+        }
+        div[data-testid="stStatusWidget"] {
+            display: none !important;
+        }
+        </style>
+        """
+    )
+
     with st.container(border=True):
         col_ctrl, col_win, col_strat, col_thresh = st.columns([1.2, 1, 1, 1], vertical_alignment="bottom")
         with col_win:
@@ -180,14 +237,14 @@ def render(client: APIClient) -> None:
                         "fwd_pkts": fwd_pkts,
                     })
                     _launch_attack_thread(cmd_key, duration=6)
-                    st.toast(f"{title} launched against 127.0.0.1:{default_port}")
 
-    h_col1, h_col2 = st.columns([3, 1], vertical_alignment="center")
+    h_col1, h_col2, h_col3 = st.columns([2.5, 1.2, 0.8], vertical_alignment="center")
     h_col1.subheader("Live alert feed")
-    if h_col2.button("Refresh", icon=":material/refresh:", width="stretch"):
+    auto_refresh = h_col2.toggle("Auto-refresh (3s)", value=True, disabled=not is_running)
+    if h_col3.button("Refresh", icon=":material/refresh:", width="stretch"):
         st.rerun()
 
-    if is_running:
+    if is_running and auto_refresh:
         _live_feed_polling(client)
     else:
-        _render_alert_feed(client, is_running=False)
+        _render_alert_feed(client, is_running=is_running)

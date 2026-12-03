@@ -85,6 +85,10 @@ def render(client: APIClient) -> None:
 
         alerts = res.get("alerts", [])
         if alerts:
+            st.toast(
+                f"**{res['alert_count']}** security alerts detected across {res['total_flows']} flows.",
+                icon=":material/warning:",
+            )
             df_res = pd.DataFrame(alerts)
             st.dataframe(
                 df_res[["index", "attack_type", "final_score", "severity"]],
