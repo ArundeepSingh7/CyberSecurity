@@ -3,43 +3,38 @@ from ui.api_client import APIClient
 
 
 def render(client: APIClient) -> None:
-    """Render system settings and backend API health diagnostics."""
-    st.title("System Configuration & Diagnostics")
+    """Render backend diagnostics and runtime engine settings."""
+    with st.container(border=True):
+        st.subheader("API diagnostics")
+        health, err = client.get_health()
+        if err:
+            st.error(f"Backend API unreachable: {err}")
+            st.caption("Start the server: `uvicorn api.main:app --reload`")
+        else:
+            with st.container(horizontal=True):
+                st.metric("API status", health.get("status", "unknown").upper(), border=True)
+                st.metric("Models loaded", "Yes" if health.get("model_loaded") else "No", border=True)
 
-    st.subheader("API Service Status")
-    health, err = client.get_health()
-
-    if err:
-        st.error(f"Backend API is unreachable: {err}")
-        st.write("Ensure the FastAPI server is running with: `uvicorn api.main:app --reload`")
-    else:
-        st.success("Connected to Threat Intelligence API successfully.")
-        c1, c2 = st.columns(2)
-        c1.metric("API Status", health.get("status", "unknown").upper())
-        c2.metric("Trained Model Loaded", "YES" if health.get("model_loaded") else "NO")
-
-    st.markdown("---")
-    st.subheader("Engine Detection Parameters")
-
-    with st.form("settings_form"):
+    with st.form("settings_form", border=True):
+        st.subheader("Engine detection parameters")
         new_strategy = st.selectbox(
-            "Default Scoring Strategy",
+            "Scoring strategy",
             ["weighted", "max", "vote"],
-            help="Weighted: combines RF (0.4), XGB (0.4), and rules (0.2). Max: highest detector score. Vote: ensemble consensus.",
+            help="Weighted: RF (0.4) + XGB (0.4) + Rules (0.2). Max: highest score. Vote: proportion >= 0.5.",
         )
         new_threshold = st.slider(
-            "Default Alert Sensitivity Threshold",
+            "Alert threshold",
             min_value=0.1,
             max_value=0.9,
             value=0.5,
             step=0.05,
-            help="Traffic scoring equal to or above this threshold triggers an alert.",
+            help="Flows scoring >= threshold generate an Alert.",
         )
-        submitted = st.form_submit_button("Save Configuration", use_container_width=True)
+        submitted = st.form_submit_button("Save configuration", icon=":material/save:", type="primary", width="stretch")
 
         if submitted:
-            res, update_err = client.update_config(strategy=new_strategy, threshold=new_threshold)
+            _, update_err = client.update_config(strategy=new_strategy, threshold=new_threshold)
             if update_err:
                 st.error(f"Failed to update settings: {update_err}")
             else:
-                st.success("Engine settings updated successfully.")
+                st.success(f"Updated strategy to `{new_strategy}` and threshold to `{new_threshold:.2f}`.")

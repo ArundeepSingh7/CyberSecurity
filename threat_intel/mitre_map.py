@@ -16,7 +16,6 @@ _TECHNIQUE_MAP: dict[str, tuple[str, str]] = {
 }
 
 
-# Abstraction
 def get_technique(attack_type: str) -> tuple[str, str]:
     """Return (technique_id, technique_name) for the given attack_type."""
     return _TECHNIQUE_MAP.get(attack_type, ("T0000", "Unknown Technique"))
