@@ -4,7 +4,9 @@ import pandas as pd
 import pytest
 
 from src.core.types import FlowBatch
-from src.detectors.rule_detectors import DoSDetector, PortScanDetector, BruteForceDetector
+from src.detectors.base import BaseDetector
+from src.detectors.ml_detectors import MLDetector, RandomForestDetector, XGBoostDetector
+from src.detectors.rule_detectors import BruteForceDetector, DoSDetector, PortScanDetector, RuleBasedDetector
 from src.detectors.factory import DetectorFactory
 from src.scoring.strategies import WeightedAverage, MaxScore, MajorityVote
 from src.engine.alert import Alert
@@ -79,3 +81,12 @@ class TestDetectorFactory:
         assert isinstance(DetectorFactory.get_strategy("weighted"), WeightedAverage)
         assert isinstance(DetectorFactory.get_strategy("max"), MaxScore)
         assert isinstance(DetectorFactory.get_strategy("vote"), MajorityVote)
+
+    def test_detector_inheritance_hierarchy(self):
+        assert issubclass(MLDetector, BaseDetector)
+        assert issubclass(RandomForestDetector, MLDetector)
+        assert issubclass(XGBoostDetector, MLDetector)
+        assert issubclass(RuleBasedDetector, BaseDetector)
+        assert issubclass(DoSDetector, RuleBasedDetector)
+        assert issubclass(PortScanDetector, RuleBasedDetector)
+        assert issubclass(BruteForceDetector, RuleBasedDetector)

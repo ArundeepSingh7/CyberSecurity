@@ -7,7 +7,6 @@ from src.core.exceptions import DataLoadError
 from src.data.labels import map_label
 
 
-# Encapsulation
 def clean_dataframe(df: pd.DataFrame) -> pd.DataFrame:
     """Clean column names, handle infs, and drop duplicates."""
     df.columns = [c.strip() for c in df.columns]
@@ -20,7 +19,6 @@ def clean_dataframe(df: pd.DataFrame) -> pd.DataFrame:
     return df
 
 
-# Encapsulation
 def load_raw_dataset(raw_dir: Optional[Path] = None, user_csv: Optional[Path] = None) -> pd.DataFrame:
     """Load, clean, map labels, and sample raw CICIDS2017 CSVs and user dataset."""
     target_dir = raw_dir or config.RAW_DATA_DIR
@@ -71,10 +69,8 @@ def load_raw_dataset(raw_dir: Optional[Path] = None, user_csv: Optional[Path] = 
 
         print(f"  - Extracted '{target_class}': {collected:,} samples from {pattern}")
 
-    # 2. Also load user's specific test_cicids_labeled.csv if present
-    user_file = user_csv or Path(r"C:\Users\arund\Downloads\test_cicids_labeled.csv")
-    if not user_file.exists():
-        user_file = config.DATA_DIR / "raw" / "test_cicids_labeled.csv"
+    # 2. Also load labeled test dataset in data/raw if present
+    user_file = user_csv or (config.DATA_DIR / "raw" / "test_cicids_labeled.csv")
     if user_file.exists():
         try:
             print(f"  - Integrating user dataset: {user_file.name}...")

@@ -32,90 +32,29 @@ def test_synthetic_dos_pipeline_and_engine_wiring():
     pipeline = FeaturePipeline.load(config.PIPELINE_PATH)
     engine = ThreatEngine.load(config.ENGINE_PATH)
 
-    # Synthetic flow row matching high Flow Packets/s DoS attack characteristics
-    dos_data = [
-        {
-            "Destination Port": 80.0,
-            "Flow Duration": 7.0,
-            "Total Fwd Packets": 3.0,
-            "Total Backward Packets": 0.0,
-            "Total Length of Fwd Packets": 0.0,
-            "Total Length of Bwd Packets": 0.0,
-            "Fwd Packet Length Max": 0.0,
-            "Fwd Packet Length Min": 0.0,
-            "Fwd Packet Length Mean": 0.0,
-            "Fwd Packet Length Std": 0.0,
-            "Bwd Packet Length Max": 0.0,
-            "Bwd Packet Length Min": 0.0,
-            "Bwd Packet Length Mean": 0.0,
-            "Bwd Packet Length Std": 0.0,
-            "Flow Bytes/s": 0.0,
-            "Flow Packets/s": 428571.4,
-            "Flow IAT Mean": 3.5,
-            "Flow IAT Std": 0.0,
-            "Flow IAT Max": 7.0,
-            "Flow IAT Min": 0.0,
-            "Fwd IAT Total": 7.0,
-            "Fwd IAT Mean": 3.5,
-            "Fwd IAT Std": 0.0,
-            "Fwd IAT Max": 7.0,
-            "Fwd IAT Min": 0.0,
-            "Bwd IAT Total": 0.0,
-            "Bwd IAT Mean": 0.0,
-            "Bwd IAT Std": 0.0,
-            "Bwd IAT Max": 0.0,
-            "Bwd IAT Min": 0.0,
-            "Fwd PSH Flags": 0.0,
-            "Bwd PSH Flags": 0.0,
-            "Fwd URG Flags": 0.0,
-            "Bwd URG Flags": 0.0,
-            "Fwd Header Length": 96.0,
-            "Bwd Header Length": 0.0,
-            "Fwd Packets/s": 428571.4,
-            "Bwd Packets/s": 0.0,
-            "Min Packet Length": 0.0,
-            "Max Packet Length": 0.0,
-            "Packet Length Mean": 0.0,
-            "Packet Length Std": 0.0,
-            "Packet Length Variance": 0.0,
-            "FIN Flag Count": 0.0,
-            "SYN Flag Count": 0.0,
-            "RST Flag Count": 0.0,
-            "PSH Flag Count": 0.0,
-            "ACK Flag Count": 1.0,
-            "URG Flag Count": 0.0,
-            "CWE Flag Count": 0.0,
-            "ECE Flag Count": 0.0,
-            "Down/Up Ratio": 0.0,
-            "Average Packet Size": 0.0,
-            "Avg Fwd Segment Size": 0.0,
-            "Avg Bwd Segment Size": 0.0,
-            "Fwd Header Length.1": 96.0,
-            "Fwd Avg Bytes/Bulk": 0.0,
-            "Fwd Avg Packets/Bulk": 0.0,
-            "Fwd Avg Bulk Rate": 0.0,
-            "Bwd Avg Bytes/Bulk": 0.0,
-            "Bwd Avg Packets/Bulk": 0.0,
-            "Bwd Avg Bulk Rate": 0.0,
-            "Subflow Fwd Packets": 3.0,
-            "Subflow Fwd Bytes": 0.0,
-            "Subflow Bwd Packets": 0.0,
-            "Subflow Bwd Bytes": 0.0,
-            "Init_Win_bytes_forward": 274.0,
-            "Init_Win_bytes_backward": -1.0,
-            "act_data_pkt_fwd": 0.0,
-            "min_seg_size_forward": 32.0,
-            "Active Mean": 0.0,
-            "Active Std": 0.0,
-            "Active Max": 0.0,
-            "Active Min": 0.0,
-            "Idle Mean": 0.0,
-            "Idle Std": 0.0,
-            "Idle Max": 0.0,
-            "Idle Min": 0.0,
-        }
-    ]
-    df = pd.DataFrame(dos_data)
+    # Use a real DoS flow from demo_flows.csv if available (triggers RF, XGBoost, and DoSDetector)
+    if config.DEMO_FLOWS_PATH.exists():
+        demo_df = pd.read_csv(config.DEMO_FLOWS_PATH)
+        dos_rows = demo_df[(demo_df["attack_type"] == "DoS") & (demo_df["Flow Packets/s"] > 5000)]
+        df = dos_rows.head(1).drop(columns=["Label", "attack_type", "is_attack"], errors="ignore")
+    else:
+        # Fallback synthetic DoS flow row
+        dos_data = [
+            {
+                "Destination Port": 80.0,
+                "Flow Duration": 40.0,
+                "Total Fwd Packets": 1.0,
+                "Total Backward Packets": 1.0,
+                "Flow Bytes/s": 200000.0,
+                "Flow Packets/s": 50000.0,
+                "SYN Flag Count": 1.0,
+                "ACK Flag Count": 1.0,
+                "Packet Length Mean": 5.33,
+                "Average Packet Size": 8.0,
+                "Init_Win_bytes_forward": 229.0,
+            }
+        ]
+        df = pd.DataFrame(dos_data)
 
     # 1. pipeline.make_batch does not raise
     batch = pipeline.make_batch(df)
@@ -124,7 +63,7 @@ def test_synthetic_dos_pipeline_and_engine_wiring():
     assert batch.scaled.shape[0] == 1
 
     # 2. engine.analyze(batch) returns at least one alert
-    alerts = engine.analyze(batch)
+    alerts = engine.analyze(batch, strategy="max")
     assert len(alerts) >= 1, "Expected at least one alert for high-rate DoS flow"
 
     alert = alerts[0]

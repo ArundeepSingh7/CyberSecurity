@@ -16,7 +16,6 @@ from src.core.types import FlowBatch
 from src.detectors.base import BaseDetector
 
 
-# Abstraction
 def evaluate_model(
     detector: BaseDetector,
     batch: FlowBatch,
@@ -91,7 +90,6 @@ def evaluate_model(
     }
 
 
-# Encapsulation
 def save_metrics(metrics: dict[str, Any], path: Path | str) -> None:
     """Save metrics evaluation results to JSON."""
     out_path = Path(path)

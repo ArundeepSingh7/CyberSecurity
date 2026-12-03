@@ -206,10 +206,8 @@ def main() -> None:
     engine.save(config.ENGINE_PATH)
     print(f"ThreatEngine saved to {config.ENGINE_PATH}")
 
-    # Run inference on unlabeled test dataset
-    unlabeled_path = Path(r"C:\Users\arund\Downloads\test_cicids_unlabeled.csv")
-    if not unlabeled_path.exists():
-        unlabeled_path = config.DATA_DIR / "raw" / "test_cicids_unlabeled.csv"
+    # Run inference on unlabeled test dataset if present
+    unlabeled_path = config.DATA_DIR / "raw" / "test_cicids_unlabeled.csv"
     if unlabeled_path.exists():
         print(f"\nRunning predictions on unlabeled dataset: {unlabeled_path.name}...")
         u_raw = pd.read_csv(unlabeled_path, low_memory=False, encoding_errors="replace")

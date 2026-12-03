@@ -2,7 +2,6 @@ from typing import Optional
 import config
 
 
-# Abstraction
 def map_label(label: str) -> Optional[str]:
     """Map raw CICIDS2017 label to standard attack type."""
     text = str(label).strip()
