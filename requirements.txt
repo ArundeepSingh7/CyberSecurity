@@ -15,7 +15,5 @@ pytest
 httpx
 flask
 scapy
-streamlit-autorefresh
-optuna
 # Note: on Windows, scapy requires Npcap (https://npcap.com) and
 #       the capture thread must run with Administrator privileges.

@@ -1,8 +1,16 @@
+"""
+Threat Engine Module
+--------------------
+Orchestrates network flow transformation, multi-detector analysis, and alert generation.
+
+OOP Concepts demonstrated:
+  1. Composition (HAS-A): ThreatEngine HAS-A FeaturePipeline, list[BaseDetector], and ScoringStrategy
+  2. Encapsulation: Internal state protected with properties & setters (threshold, strategy)
+  3. Polymorphism: Calls .score(), .attack_type(), and .explain() uniformly on all detectors
+"""
+
 from pathlib import Path
-from typing import Optional, Union
 import joblib
-import numpy as np
-import pandas as pd
 import config
 from src.core.exceptions import ThreatEngineError
 from src.core.types import FlowBatch
@@ -13,63 +21,73 @@ from src.features.pipeline import FeaturePipeline
 from src.scoring.strategies import ScoringStrategy, WeightedAverage
 
 
-# Composition
 class ThreatEngine:
-    """Orchestrates feature transformation, heterogeneous detectors, and score aggregation."""
+    """Core engine combining preprocessing, detectors, and score aggregation."""
 
     def __init__(
         self,
         pipeline: FeaturePipeline,
         detectors: list[BaseDetector],
-        strategy: Optional[Union[str, ScoringStrategy]] = None,
-        weights: Optional[dict[str, float]] = None,
+        strategy=None,
+        weights: dict = None,
         threshold: float = config.DEFAULT_THRESHOLD,
-    ) -> None:
-        """Initialize engine composition."""
-        self._pipeline: FeaturePipeline = pipeline
-        self._detectors: list[BaseDetector] = detectors
-        self._strategy: ScoringStrategy = (
+    ):
+        self._pipeline = pipeline
+        self._detectors = detectors
+        self._strategy = (
             DetectorFactory.get_strategy(strategy)
             if strategy is not None
             else WeightedAverage()
         )
-        self._weights: dict[str, float] = weights or dict(config.DEFAULT_WEIGHTS)
-        self._threshold: float = threshold
+        self._weights = weights or dict(config.DEFAULT_WEIGHTS)
+        self._threshold = threshold
 
-    # Encapsulation
     @property
     def detectors(self) -> list[BaseDetector]:
-        """Return registered detectors."""
+        """Return a copy of registered detectors."""
         return list(self._detectors)
 
-    # Encapsulation
     @property
     def strategy(self) -> ScoringStrategy:
         """Return active scoring strategy."""
         return self._strategy
 
-    # Encapsulation
+    def set_strategy(self, strategy) -> None:
+        """Swap the scoring strategy at runtime (Strategy Pattern)."""
+        self._strategy = DetectorFactory.get_strategy(strategy)
+
     @property
     def threshold(self) -> float:
-        """Return alert threshold."""
+        """Return alert confidence threshold."""
         return self._threshold
 
     def set_threshold(self, threshold: float) -> None:
-        """Update detection alert threshold."""
+        """Update alert confidence threshold."""
         self._threshold = float(threshold)
 
-    def set_strategy(self, strategy: Union[str, ScoringStrategy]) -> None:
-        """Update active scoring strategy at runtime."""
-        self._strategy = DetectorFactory.get_strategy(strategy)
+    def _pick_attack_type(self, scores: dict, types: dict, idx: int, final_score: float) -> str:
+        """Select the attack label from the highest-scoring non-BENIGN detector."""
+        candidates = [
+            (float(scores[d.name][idx]), types[d.name][idx])
+            for d in self._detectors
+            if types[d.name][idx] not in {"BENIGN", "Anomaly", ""}
+        ]
+        if candidates:
+            candidates.sort(key=lambda item: item[0], reverse=True)
+            return candidates[0][1]
+        return "DoS" if final_score >= 0.7 else "PortScan"
 
-    # Polymorphism
-    def analyze(
-        self,
-        df: Union[pd.DataFrame, FlowBatch],
-        strategy: Optional[Union[str, ScoringStrategy]] = None,
-        threshold: Optional[float] = None,
-    ) -> list[Alert]:
-        """Analyze flow dataframe or FlowBatch and generate alerts for suspicious activity."""
+    def _collect_reasons(self, batch: FlowBatch, scores: dict, idx: int) -> list[str]:
+        """Collect explanations from detectors that fired on row `idx`."""
+        row_dict = batch.row(idx)
+        reasons: list[str] = []
+        for d in self._detectors:
+            if scores[d.name][idx] >= 0.5:
+                reasons.extend(d.explain(row_dict))
+        return reasons
+
+    def analyze(self, df, strategy=None, threshold: float = None) -> list[Alert]:
+        """Analyze flows and return Alert objects for flows >= threshold."""
         if isinstance(df, FlowBatch):
             if len(df) == 0:
                 return []
@@ -86,70 +104,42 @@ class ThreatEngine:
         )
         active_threshold = threshold if threshold is not None else self._threshold
 
-        scores: dict[str, np.ndarray] = {}
-        types: dict[str, list[str]] = {}
-        for d in self._detectors:
-            scores[d.name] = d.score(batch)
-            types[d.name] = d.attack_type(batch)
-
+        # Polymorphism: evaluate every detector through the same BaseDetector interface
+        scores = {d.name: d.score(batch) for d in self._detectors}
+        types = {d.name: d.attack_type(batch) for d in self._detectors}
         final_scores = active_strategy.combine(scores, self._weights)
 
         alerts: list[Alert] = []
-        alert_count = 0
-        max_explained_alerts = 50
-
+        max_explained = 50
         for i, score_val in enumerate(final_scores):
-            if score_val >= active_threshold:
-                # Pick candidate non-benign types sorted by detector confidence score descending
-                fired_candidates = [
-                    (float(scores[d.name][i]), types[d.name][i], d.name)
-                    for d in self._detectors
-                    if types[d.name][i] not in {"BENIGN", "Anomaly", ""}
-                ]
-                if fired_candidates:
-                    fired_candidates.sort(key=lambda x: x[0], reverse=True)
-                    pred_type = fired_candidates[0][1]
-                else:
-                    best_detector = max(self._detectors, key=lambda d: scores[d.name][i])
-                    best_type = types[best_detector.name][i]
-                    if best_type not in {"BENIGN", "Anomaly", ""}:
-                        pred_type = best_type
-                    else:
-                        pred_type = "DoS" if score_val >= 0.7 else "PortScan"
+            if score_val < active_threshold:
+                continue
 
-                reasons: list[str] = []
-                if alert_count < max_explained_alerts:
-                    row_dict = batch.row(i)
-                    for d in self._detectors:
-                        if scores[d.name][i] >= 0.5:
-                            reasons.extend(d.explain(row_dict))
-                    alert_count += 1
+            pred_type = self._pick_attack_type(scores, types, i, float(score_val))
+            reasons = self._collect_reasons(batch, scores, i) if len(alerts) < max_explained else []
+            row_scores = {d.name: round(float(scores[d.name][i]), 4) for d in self._detectors}
 
-                row_detector_scores = {
-                    d.name: round(float(scores[d.name][i]), 4) for d in self._detectors
-                }
-                alerts.append(
-                    Alert.create(
-                        index=i,
-                        final_score=float(score_val),
-                        attack_type=pred_type,
-                        reasons=reasons,
-                        detector_scores=row_detector_scores,
-                    )
+            alerts.append(
+                Alert.create(
+                    index=i,
+                    final_score=float(score_val),
+                    attack_type=pred_type,
+                    reasons=reasons,
+                    detector_scores=row_scores,
                 )
-
+            )
         return alerts
 
-    def save(self, path: Union[Path, str]) -> None:
-        """Serialize threat engine state."""
+    def save(self, path) -> None:
+        """Serialize engine to disk."""
         target = Path(path)
         target.parent.mkdir(parents=True, exist_ok=True)
         joblib.dump(self, target)
 
     @classmethod
-    def load(cls, path: Union[Path, str]) -> "ThreatEngine":
-        """Load serialized threat engine."""
+    def load(cls, path) -> "ThreatEngine":
+        """Load a serialized ThreatEngine from disk."""
         loaded = joblib.load(path)
         if not isinstance(loaded, ThreatEngine):
-            raise ThreatEngineError("Loaded artifact is not a ThreatEngine instance.")
+            raise ThreatEngineError("Loaded file is not a valid ThreatEngine instance.")
         return loaded

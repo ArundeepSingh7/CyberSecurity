@@ -10,7 +10,7 @@ CICFlowMeter — sufficient for a live demo loop.
 import time
 import threading
 from collections import defaultdict
-from typing import Optional
+from typing import Any, Optional
 
 import numpy as np
 import pandas as pd
@@ -133,7 +133,6 @@ class FlowAggregator:
                     ).to_dict(orient="records")
         except Exception:
             pass
-        self._last_window_packets: int = 0
 
     @property
     def packets_seen(self) -> int:

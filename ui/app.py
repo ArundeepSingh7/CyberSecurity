@@ -1,113 +1,72 @@
 import sys
 from pathlib import Path
 
-# Ensure project root is in sys.path so 'ui' package is discoverable
+# Ensure project root is importable when running `streamlit run ui/app.py`
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 import streamlit as st
 from ui.api_client import APIClient
-from ui.views import alert_details, analyze, dashboard, live_monitor, performance, settings, threat_intel
+from ui.views import (
+    alert_details,
+    analyze,
+    dashboard,
+    live_monitor,
+    performance,
+    settings,
+    threat_intel,
+)
 
 st.set_page_config(
-    page_title="Cyber IDS - Threat Intelligence System",
+    page_title="Cyber IDS",
+    page_icon=":material/shield:",
     layout="wide",
     initial_sidebar_state="expanded",
 )
 
-# Dark modern styling accents
-st.markdown(
-    """
-    <style>
-    /* Completely disable Streamlit running/fading/dimming effect */
-    [data-testid="stAppViewContainer"],
-    .stApp,
-    section.main,
-    div.block-container,
-    div[data-testid="stAppViewBlockContainer"] {
-        opacity: 1 !important;
-        filter: none !important;
-        transition: none !important;
-    }
-    div.stApp[data-test-script-state="running"] {
-        opacity: 1 !important;
-    }
-    /* Hide top right running man / status indicator widget */
-    div[data-testid="stStatusWidget"] {
-        display: none !important;
-        visibility: hidden !important;
-    }
-    .main-header {
-        font-size: 2rem;
-        font-weight: 700;
-        margin-bottom: 0.5rem;
-    }
-    .metric-card {
-        background-color: #1e1e24;
-        padding: 1rem;
-        border-radius: 8px;
-        border-left: 4px solid #4361ee;
-    }
-    </style>
-    """,
-    unsafe_allow_html=True,
-)
 
-client = APIClient()
+@st.cache_resource
+def get_client() -> APIClient:
+    """Create a shared APIClient instance across reruns."""
+    return APIClient()
 
 
-@st.cache_data(ttl=3)
-def _cached_health():
-    return client.get_health()
+@st.cache_data(ttl=5)
+def check_api_health(_client: APIClient):
+    """Cached short-lived health check for the sidebar status badge."""
+    return _client.get_health()
 
+
+client = get_client()
+
+pages = [
+    st.Page(lambda: dashboard.render(client), title="Threat overview", icon=":material/dashboard:", url_path="overview", default=True),
+    st.Page(lambda: analyze.render(client), title="Analyze flows", icon=":material/analytics:", url_path="analyze"),
+    st.Page(lambda: alert_details.render(client), title="Alert details", icon=":material/bug_report:", url_path="alerts"),
+    st.Page(lambda: performance.render(client), title="Model performance", icon=":material/speed:", url_path="performance"),
+    st.Page(lambda: live_monitor.render(client), title="Live monitor", icon=":material/sensors:", url_path="live"),
+    st.Page(lambda: threat_intel.render(client), title="Threat intelligence", icon=":material/security:", url_path="intel"),
+    st.Page(lambda: settings.render(client), title="Settings", icon=":material/settings:", url_path="settings"),
+]
 
 with st.sidebar:
-    st.image(
-        "https://images.unsplash.com/photo-1550751827-4bd374c3f58b?auto=format&fit=crop&w=400&q=80",
-        caption="AI-Powered Threat Engine",
-    )
-    st.title("Cyber IDS")
-    st.caption("AI-Powered Intrusion Detection System")
+    st.markdown("### :material/shield: Cyber IDS")
+    st.caption("Hybrid ML + Rule Intrusion Detection")
 
-    nav_choice = st.radio(
-        "Navigation",
-        [
-            "Dashboard",
-            "Analyze Flows",
-            "Alert Details",
-            "Model Performance",
-            "Live Monitor",
-            "Threat Intelligence",
-            "Settings",
-        ],
-        index=0,
-    )
+page = st.navigation(pages, position="sidebar")
 
-    st.markdown("---")
-    health, _ = _cached_health()
+with st.sidebar:
+    health, _ = check_api_health(client)
     if health and health.get("status") == "ok":
-        st.success("API Connected")
+        st.badge("API connected", icon=":material/check_circle:", color="green")
         if health.get("model_loaded"):
-            st.caption("Models: Loaded")
+            st.caption("Engine status: models loaded")
         else:
-            st.caption("Models: Not Loaded")
+            st.caption("Engine status: models not loaded")
     else:
-        st.error("API Offline")
+        st.badge("API offline", icon=":material/error:", color="red")
+        st.caption("Start backend: `uvicorn api.main:app --reload`")
 
-# Routing to views
-if nav_choice == "Dashboard":
-    dashboard.render(client)
-elif nav_choice == "Analyze Flows":
-    analyze.render(client)
-elif nav_choice == "Alert Details":
-    alert_details.render(client)
-elif nav_choice == "Model Performance":
-    performance.render(client)
-elif nav_choice == "Live Monitor":
-    live_monitor.render(client)
-elif nav_choice == "Threat Intelligence":
-    threat_intel.render(client)
-elif nav_choice == "Settings":
-    settings.render(client)
-
+st.title(page.title, icon=page.icon)
+page.run()

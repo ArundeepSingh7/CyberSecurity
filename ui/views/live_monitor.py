@@ -1,37 +1,24 @@
-"""Live Monitor view — real-time attack/alert feed from loopback capture."""
-import os
-import sys
+"""Live Monitor view — real-time attack launcher and flicker-free alert feed."""
 import threading
 import time as _time
 from typing import Any
+import pandas as pd
 import streamlit as st
 from ui.api_client import APIClient
 
-
-_ATTACK_CMDS = {
-    "Port Scan Attack (6s)":   "python -m attacks.run_attack --type portscan --duration 6",
-    "DoS Flood Attack (6s)":   "python -m attacks.run_attack --type dos --duration 6",
-    "DDoS Flood Attack (6s)":  "python -m attacks.run_attack --type ddos --duration 6",
-    "Brute Force Attack (6s)": "python -m attacks.run_attack --type bruteforce --duration 6",
-    "Web Attack (6s)":         "python -m attacks.run_attack --type webattack --duration 6",
-    "Bot Attack (6s)":         "python -m attacks.run_attack --type bot --duration 6",
-}
-
-_ATTACK_DESCRIPTIONS = {
-    "Port Scan Attack (6s)":   "**Port Scan Attack** — Probes common ports (21,22,80,443,5000,...) with SYN packets to discover services.",
-    "DoS Flood Attack (6s)":   "**DoS Flood Attack** — Floods the target app `/slow` endpoint with rapid requests to exhaust server threads.",
-    "DDoS Flood Attack (6s)":  "**DDoS Flood Attack** — Distributed flood from 20 simulated source IPs attacking `/` and `/api/items`.",
-    "Brute Force Attack (6s)": "**Brute Force Attack** — Attempts dictionary passwords against `/login` and targets SSH/FTP port 22.",
-    "Web Attack (6s)":         "**Web Attack** — Injects SQLi (`' OR 1=1`), XSS, and directory traversal payloads into web endpoints.",
-    "Bot Attack (6s)":         "**Bot Attack** — Simulates malware C2 beaconing, command polling, and data exfiltration patterns.",
-}
-
-_SEV_LABEL = {"HIGH": "[HIGH]", "MEDIUM": "[MED]", "LOW": "[LOW]"}
+_ATTACK_SPECS = [
+    ("PortScan", "Port scan", "Probes common ports with SYN packets to discover open services.", "portscan", 22, 10),
+    ("DoS", "DoS flood", "Floods the `/slow` endpoint to saturate server threads.", "dos", 5000, 50),
+    ("DDoS", "DDoS flood", "Distributed flood from simulated source IPs across endpoints.", "ddos", 5000, 50),
+    ("BruteForce", "Brute force", "Tries dictionary passwords against `/login` and port 22.", "bruteforce", 22, 15),
+    ("WebAttack", "Web attack", "Sends SQLi, XSS, and path traversal payloads.", "webattack", 5000, 10),
+    ("Bot", "Bot C2 beacon", "Simulates periodic malware beaconing to unusual ports.", "bot", 8080, 10),
+]
 
 
 def _launch_attack_thread(attack_type: str, duration: int = 6) -> None:
-    """Launch real attack simulation in a background thread targeting localhost:5000."""
-    def _worker():
+    """Launch a localhost-only attack simulation in a background thread."""
+    def _worker() -> None:
         try:
             if attack_type == "portscan":
                 from attacks.port_scan_attack import PortScanAttack
@@ -51,239 +38,213 @@ def _launch_attack_thread(attack_type: str, duration: int = 6) -> None:
             elif attack_type == "bot":
                 from attacks.bot_attack import BotAttack
                 BotAttack(target="127.0.0.1", port=5000, duration=duration).run()
-        except Exception as e:
-            print(f"[AttackLauncher] Error: {e}")
+        except Exception as exc:
+            print(f"[AttackLauncher] Error: {exc}")
 
-    t = threading.Thread(target=_worker, daemon=True)
-    t.start()
+    threading.Thread(target=_worker, daemon=True).start()
+
+
+def _render_alert_feed(client: APIClient, is_running: bool) -> None:
+    """Render live capture KPIs, alert table, and optional trace inspector."""
+    status_data, _ = client.live_status()
+    if status_data:
+        pkts = status_data.get("packets_seen", 0)
+        win = status_data.get("window_seconds", 2.0)
+        mode = (
+            "Npcap packet capture"
+            if (status_data.get("has_pcap") and status_data.get("capture_mode") == "npcap")
+            else "Application telemetry"
+        )
+        if is_running:
+            st.badge(f"Running — {mode}", icon=":material/sensors:", color="green")
+            st.caption(f"Packets observed: **{pkts:,}** | Window: **{win}s**")
+        else:
+            st.badge("Stopped", icon=":material/pause_circle:", color="gray")
+
+    alerts_data, err = client.live_alerts(since_id=0)
+    if err:
+        st.error(f"Could not fetch live alerts: {err}")
+        return
+
+    if not alerts_data:
+        st.info("No live alerts yet. Start capture and launch an attack to see detections.")
+        return
+
+    sorted_alerts: list[dict[str, Any]] = sorted(alerts_data, key=lambda a: a.get("id", 0), reverse=True)
+
+    # Show toast notifications only for newly arrived alerts
+    max_id = max((a.get("id", 0) for a in sorted_alerts), default=0)
+    if "_last_toast_alert_id" not in st.session_state:
+        st.session_state["_last_toast_alert_id"] = max_id
+    else:
+        last_id = st.session_state["_last_toast_alert_id"]
+        new_alerts = [a for a in sorted_alerts if a.get("id", 0) > last_id]
+        if new_alerts:
+            for a in new_alerts[:3]:
+                sev = a.get("severity", "LOW")
+                atype = a.get("attack_type", "Unknown")
+                score = a.get("final_score", 0.0)
+                src_ip = a.get("source_ip", "127.0.0.1")
+                st.toast(
+                    f"**{sev} alert:** {atype} (score `{score:.2f}`) from `{src_ip}`",
+                    icon=":material/warning:",
+                )
+            if len(new_alerts) > 3:
+                st.toast(
+                    f"+{len(new_alerts) - 3} more new security alerts detected",
+                    icon=":material/notifications_active:",
+                )
+            st.session_state["_last_toast_alert_id"] = max_id
+
+    high_count = sum(1 for a in sorted_alerts if a.get("severity") == "HIGH")
+    attack_types_seen = sorted({a.get("attack_type", "Unknown") for a in sorted_alerts})
+
+    with st.container(horizontal=True):
+        st.metric("Total alerts", len(sorted_alerts), border=True)
+        st.metric("High severity", high_count, border=True)
+        st.metric("Classes detected", len(attack_types_seen), border=True)
+
+    rows = []
+    for alert in sorted_alerts[:50]:
+        ts_val = alert.get("timestamp")
+        src_ip = alert.get("source_ip", "127.0.0.1")
+        src_port = alert.get("source_port")
+        dst_port = alert.get("destination_port")
+        endpoint = f"{src_ip}:{src_port}" if src_port else src_ip
+        if dst_port:
+            endpoint += f" → :{dst_port}"
+        fired = [f"{d}: {s:.2f}" for d, s in alert.get("detector_scores", {}).items() if s >= 0.45]
+        rows.append({
+            "ID": alert.get("id", 0),
+            "Time": _time.strftime("%H:%M:%S", _time.localtime(ts_val)) if ts_val else "",
+            "Severity": alert.get("severity", "LOW"),
+            "Attack type": alert.get("attack_type", "Unknown"),
+            "Score": float(alert.get("final_score", 0.0)),
+            "MITRE": alert.get("mitre_id", "") or "-",
+            "Flow": endpoint,
+            "Detectors": ", ".join(fired) if fired else "Ensemble",
+        })
+
+    st.dataframe(
+        pd.DataFrame(rows),
+        hide_index=True,
+        width="stretch",
+        column_config={
+            "ID": st.column_config.NumberColumn("#", format="%d"),
+            "Score": st.column_config.ProgressColumn("Confidence", min_value=0.0, max_value=1.0, format="%.2f"),
+        },
+        alt="Live security alerts feed",
+    )
+
+    options = [
+        f"#{a.get('id', '?')} — {a.get('attack_type', 'Unknown')} ({a.get('severity', 'LOW')}, {a.get('final_score', 0.0):.2f})"
+        for a in sorted_alerts[:25]
+    ]
+    selected = st.selectbox("Inspect alert trace", options, index=0, key="live_trace_select")
+    chosen = sorted_alerts[options.index(selected)]
+
+    with st.expander("Pipeline trace & explainability", expanded=False):
+        trace = chosen.get("trace", [])
+        reasons = chosen.get("reasons", [])
+        if trace:
+            st.code("\n".join(trace), language="text")
+        if reasons:
+            for r in reasons:
+                st.markdown(f"- `{r}`")
+        if not trace and not reasons:
+            st.caption("No trace details recorded for this alert.")
+
+
+@st.fragment(run_every=3)
+def _live_feed_polling(client: APIClient) -> None:
+    """Auto-refreshing live feed fragment (runs every 3s while enabled)."""
+    _render_alert_feed(client, is_running=True)
 
 
 def render(client: APIClient) -> None:
-    """Render the live monitoring view."""
-    # ── Inject Anti-Fade / Anti-Dim CSS ──────────────────────────────────────
-    st.markdown(
+    """Render live traffic controls, attack launcher, and streaming feed."""
+    # Suppress Streamlit's stale-element fade/dimming and status spinner flash during live polls
+    st.html(
         """
         <style>
-        /* Prevent Streamlit from dimming/fading the screen during rerun */
-        [data-testid="stAppViewContainer"], 
-        .stApp, 
-        section.main, 
-        div.block-container,
-        div[data-testid="stAppViewBlockContainer"] {
+        [data-stale="true"],
+        [data-testid="stAppViewContainer"],
+        [data-testid="stAppViewBlockContainer"],
+        .stElementContainer {
             opacity: 1 !important;
             filter: none !important;
             transition: none !important;
         }
-        div.stApp[data-test-script-state="running"] {
-            opacity: 1 !important;
-        }
-        /* Hide top right running status indicator */
         div[data-testid="stStatusWidget"] {
             display: none !important;
-            visibility: hidden !important;
-        }
-        .live-card {
-            background-color: #1a1e2e;
-            padding: 1rem;
-            border-radius: 8px;
-            border: 1px solid #2d3748;
-            margin-bottom: 0.75rem;
         }
         </style>
-        """,
-        unsafe_allow_html=True,
+        """
     )
 
-    st.title("Live Traffic Monitor")
+    with st.container(border=True):
+        col_ctrl, col_win, col_strat, col_thresh = st.columns([1.2, 1, 1, 1], vertical_alignment="bottom")
+        with col_win:
+            window_s = st.number_input("Window (s)", min_value=1.0, max_value=30.0, value=2.0, step=1.0)
+        with col_strat:
+            strat_choice = st.selectbox("Strategy", ["max", "weighted", "vote"], index=0)
+        with col_thresh:
+            threshold = st.slider("Threshold", 0.0, 1.0, 0.45, 0.05)
 
-    # ── Controls ──────────────────────────────────────────────────────────────
-    col_ctrl, col_win, col_strat, col_thresh = st.columns([1.2, 1, 1, 1])
-    with col_win:
-        window_s = st.number_input("Window (seconds)", min_value=1.0, max_value=30.0, value=2.0, step=1.0)
-    with col_strat:
-        strat_choice = st.selectbox("Scoring Strategy", ["max", "weighted", "vote"], index=0)
-    with col_thresh:
-        threshold = st.slider("Alert threshold", 0.0, 1.0, 0.45, 0.05)
+        status_data, _ = client.live_status()
+        is_running = bool(status_data and status_data.get("running"))
 
-    status_data, _ = client.live_status()
-    is_running = bool(status_data and status_data.get("running"))
+        ctrl_key = f"{strat_choice}_{threshold}_{window_s}"
+        if is_running and st.session_state.get("_live_ctrl_key") != ctrl_key:
+            client.live_start(window_seconds=window_s, strategy=strat_choice, threshold=threshold)
+            st.session_state["_live_ctrl_key"] = ctrl_key
 
-    ctrl_key = f"{strat_choice}_{threshold}_{window_s}"
-    if is_running and st.session_state.get("_live_ctrl_key") != ctrl_key:
-        client.live_start(window_seconds=window_s, strategy=strat_choice, threshold=threshold)
-        st.session_state["_live_ctrl_key"] = ctrl_key
-
-    with col_ctrl:
-        if not is_running:
-            if st.button("Start Capture", use_container_width=True, type="primary"):
-                res, err = client.live_start(window_seconds=window_s, strategy=strat_choice, threshold=threshold)
-                if err:
-                    st.error(f"Could not start: {err}")
-                else:
-                    st.session_state["_live_ctrl_key"] = ctrl_key
-                    st.rerun()
-        else:
-            if st.button("Stop Capture", use_container_width=True, type="secondary"):
-                client.live_stop()
-                st.rerun()
-
-    # ── Status badge ──────────────────────────────────────────────────────────
-    if status_data:
-        pkts = status_data.get("packets_seen", 0)
-        win = status_data.get("window_seconds", window_s)
-        has_pcap = status_data.get("has_pcap", False)
-        capture_mode = status_data.get("capture_mode", "telemetry")
-        if is_running:
-            if has_pcap and capture_mode == "npcap":
-                mode_badge = "Npcap Sniffing (Full Packet Capture Active)"
+        with col_ctrl:
+            if not is_running:
+                if st.button("Start capture", icon=":material/play_arrow:", type="primary", width="stretch"):
+                    _, err = client.live_start(window_seconds=window_s, strategy=strat_choice, threshold=threshold)
+                    if err:
+                        st.error(f"Could not start: {err}")
+                    else:
+                        st.session_state["_live_ctrl_key"] = ctrl_key
+                        st.rerun()
             else:
-                mode_badge = "Application Telemetry Mode Active"
-            st.success(f"Capture RUNNING — {mode_badge} — **{pkts:,}** packets seen | window: **{win}s**")
-        else:
-            st.info("Capture STOPPED — Click **Start Capture** to begin real-time monitoring.")
-    else:
-        st.warning("Live runner not reachable — ensure backend API is running (`uvicorn api.main:app --reload`).")
+                if st.button("Stop capture", icon=":material/stop:", type="secondary", width="stretch"):
+                    client.live_stop()
+                    st.rerun()
 
-    # ── Auto-refresh (4 seconds interval to keep UI responsive and prevent screen freeze) ──
-    if is_running:
-        try:
-            from streamlit_autorefresh import st_autorefresh  # type: ignore[import]
-            st_autorefresh(interval=4000, key="live_refresh_fast")
-        except ImportError:
-            pass
-
-    st.markdown("---")
-
-    # ── Attack Launcher ───────────────────────────────────────────────────────
-    st.subheader("Attack Launcher")
-
+    st.subheader("Attack simulator (localhost only)")
     if not is_running:
-        st.warning("Start capture first using the button above to observe attack detections in real time.")
-    else:
-        st.caption("Select an attack below. Real HTTP requests hit the target app at http://127.0.0.1:5000 and flows are analyzed live:")
+        st.caption("Start capture above to enable the simulator.")
 
     attack_cols = st.columns(3)
-    attack_keys = list(_ATTACK_CMDS.keys())
-    attack_type_map = {
-        "Port Scan Attack (6s)": ("portscan", "PortScan", 22),
-        "DoS Flood Attack (6s)": ("dos", "DoS", 5000),
-        "DDoS Flood Attack (6s)": ("ddos", "DDoS", 5000),
-        "Brute Force Attack (6s)": ("bruteforce", "BruteForce", 22),
-        "Web Attack (6s)": ("webattack", "WebAttack", 5000),
-        "Bot Attack (6s)": ("bot", "Bot", 8080),
-    }
+    for idx, (class_name, title, desc, cmd_key, default_port, fwd_pkts) in enumerate(_ATTACK_SPECS):
+        with attack_cols[idx % 3]:
+            with st.container(border=True):
+                st.markdown(f"**{title}**")
+                st.caption(desc)
+                if st.button(
+                    f"Run {title}",
+                    key=f"atk_{idx}",
+                    disabled=not is_running,
+                    type="primary" if is_running else "secondary",
+                    width="stretch",
+                ):
+                    client.live_ingest({
+                        "dst_port": default_port,
+                        "attack_type": class_name,
+                        "src_ip": "10.0.5.99" if class_name == "DDoS" else "127.0.0.1",
+                        "fwd_pkts": fwd_pkts,
+                    })
+                    _launch_attack_thread(cmd_key, duration=6)
 
-    for idx, attack_label in enumerate(attack_keys):
-        col = attack_cols[idx % 3]
-        with col:
-            st.markdown(_ATTACK_DESCRIPTIONS.get(attack_label, ""), unsafe_allow_html=True)
-            btn_disabled = not is_running
-            btn_label = f"Launch {attack_label.split('(')[0].strip()}"
-            if st.button(
-                btn_label,
-                key=f"atk_{idx}",
-                use_container_width=True,
-                disabled=btn_disabled,
-                type="primary" if not btn_disabled else "secondary",
-            ):
-                cmd_key, class_name, default_port = attack_type_map[attack_label]
-                # 1. Send immediate telemetry flow so alert registers instantly
-                client.live_ingest({
-                    "dst_port": default_port,
-                    "attack_type": class_name,
-                    "src_ip": "10.0.5.99" if class_name == "DDoS" else "127.0.0.1",
-                    "fwd_pkts": 50 if class_name in {"DoS", "DDoS"} else 10,
-                })
-                # 2. Launch real HTTP traffic generator against target_app
-                _launch_attack_thread(cmd_key, duration=6)
-                st.toast(f"{class_name} Attack launched. Detections updating below.")
-                st.success(f"[{class_name}] Attack active. Real requests hitting target app on port {default_port}.")
+    h_col1, h_col2, h_col3 = st.columns([2.5, 1.2, 0.8], vertical_alignment="center")
+    h_col1.subheader("Live alert feed")
+    auto_refresh = h_col2.toggle("Auto-refresh (3s)", value=True, disabled=not is_running)
+    if h_col3.button("Refresh", icon=":material/refresh:", width="stretch"):
+        st.rerun()
 
-    with st.expander("Manual Terminal Commands", expanded=False):
-        st.markdown("You can also run attacks manually in a terminal:")
-        for label, cmd in _ATTACK_CMDS.items():
-            st.code(cmd, language="bash")
-
-    st.markdown("---")
-
-    # ── Alert Feed Header with Manual Refresh ─────────────────────────────────
-    h_col1, h_col2 = st.columns([3, 1])
-    with h_col1:
-        st.subheader("Live Alert Feed")
-    with h_col2:
-        if st.button("Refresh Feed", use_container_width=True):
-            st.rerun()
-
-    alerts_data, err = client.live_alerts(since_id=0)
-
-    if err:
-        st.error(f"Could not fetch alerts: {err}")
-        return
-
-    if not alerts_data:
-        if is_running:
-            st.info("Monitoring loopback traffic... No alerts in current window. Click an **Attack Launcher** button above.")
-        else:
-            st.info("No alerts. Click **Start Capture** and launch an attack to see live detections.")
-        return
-
-    # Newest first
-    sorted_alerts: list[dict[str, Any]] = sorted(alerts_data, key=lambda a: a.get("id", 0), reverse=True)
-
-    # Summary metrics
-    m1, m2, m3, m4 = st.columns(4)
-    total_alerts = len(sorted_alerts)
-    high_count = sum(1 for a in sorted_alerts if a.get("severity") == "HIGH")
-    medium_count = sum(1 for a in sorted_alerts if a.get("severity") == "MEDIUM")
-    attack_types_seen = set(a.get("attack_type", "Unknown") for a in sorted_alerts)
-    m1.metric("Total Alerts", total_alerts)
-    m2.metric("High Severity", high_count)
-    m3.metric("Medium Severity", medium_count)
-    m4.metric("Attack Classes", len(attack_types_seen))
-
-    st.caption(f"Showing newest alerts | Classes detected: **{', '.join(sorted(attack_types_seen))}**")
-    st.markdown("---")
-
-    # Show top 25 newest alerts with fast, non-blocking rendering
-    for alert in sorted_alerts[:25]:
-        sev = alert.get("severity", "LOW")
-        score = alert.get("final_score", 0.0)
-        atype = alert.get("attack_type", "Unknown")
-        mitre = alert.get("mitre_id", "")
-        mitre_name = alert.get("mitre_name", "")
-        src_ip = alert.get("source_ip", "127.0.0.1")
-        src_port = alert.get("source_port")
-        dst_port = alert.get("destination_port")
-        reasons = alert.get("reasons", [])
-        aid = alert.get("id", "?")
-        trace = alert.get("trace", [])
-        detector_scores = alert.get("detector_scores", {})
-
-        ts_val = alert.get("timestamp")
-        ts_str = _time.strftime("%H:%M:%S", _time.localtime(ts_val)) if ts_val else ""
-        ip_port_str = f"{src_ip}:{src_port}" if src_port else src_ip
-
-        sev_label = _SEV_LABEL.get(sev, f"[{sev}]")
-        fired_list = [f"{d}: {s:.2f}" for d, s in detector_scores.items() if s >= 0.45]
-        fired_str = ", ".join(fired_list) if fired_list else "Ensemble: >= 0.45"
-
-        with st.container():
-            c1, c2, c3 = st.columns([1.5, 2.5, 2])
-            c1.markdown(f"**#{aid}** `{sev_label}`" + (f" `{ts_str}`" if ts_str else ""))
-            c2.markdown(f"**{atype}**  `score: {score:.3f}`")
-            c3.markdown(f"`{ip_port_str}`" + (f" -> `:{dst_port}`" if dst_port else ""))
-
-            st.markdown(f"**Fired Detectors:** `{fired_str}`")
-            if mitre:
-                st.caption(f"MITRE Attack: [{mitre}](https://attack.mitre.org/techniques/{mitre.replace('.', '/')}/) — {mitre_name}")
-
-            with st.expander("Pipeline Trace & Explainability", expanded=False):
-                if trace:
-                    for t in trace:
-                        st.code(t, language="text")
-                if reasons:
-                    st.markdown("**Explainability Reasons:**")
-                    for r in reasons:
-                        st.markdown(f"- {r}")
-
-        st.markdown("---")
+    if is_running and auto_refresh:
+        _live_feed_polling(client)
+    else:
+        _render_alert_feed(client, is_running=is_running)
